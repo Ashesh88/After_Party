@@ -61,6 +61,24 @@ const ICE_SERVERS = [
 ];
 
 let pendingSignals: any[] = [];
+let savedMicAudioTrack: MediaStreamTrack | null = null;
+let activeScreenAudioTrack: MediaStreamTrack | null = null;
+let activeAudioMixContext: AudioContext | null = null;
+
+function cleanupScreenAudioResources() {
+  if (activeScreenAudioTrack) {
+    try {
+      activeScreenAudioTrack.stop();
+    } catch {}
+    activeScreenAudioTrack = null;
+  }
+  if (activeAudioMixContext) {
+    try {
+      activeAudioMixContext.close();
+    } catch {}
+    activeAudioMixContext = null;
+  }
+}
 
 export const useCallStore = create<CallState>((set, get) => ({
   callStatus: 'idle',
@@ -112,10 +130,17 @@ export const useCallStore = create<CallState>((set, get) => ({
   toggleMinimize: () => set((state) => ({ isMinimized: !state.isMinimized })),
 
   toggleMute: () => {
-    const { localStream, isMuted } = get();
+    const { localStream, isMuted, isScreenSharing } = get();
+    const nextEnabled = isMuted; // Invert: if currently muted, enable it
+    if (isScreenSharing && savedMicAudioTrack) {
+      // Mute only the microphone so shared tab/movie audio keeps playing
+      savedMicAudioTrack.enabled = nextEnabled;
+      set({ isMuted: !isMuted });
+      return;
+    }
     if (localStream) {
       localStream.getAudioTracks().forEach((track) => {
-        track.enabled = isMuted; // Invert: if currently muted, enable it
+        track.enabled = nextEnabled;
       });
       set({ isMuted: !isMuted });
     }
@@ -260,14 +285,19 @@ export const useCallStore = create<CallState>((set, get) => ({
       }
 
       // 2. Mix mic audio + screen tab audio so partner hears BOTH microphone & movie audio!
+      savedMicAudioTrack = micAudioTrack || null;
+      activeScreenAudioTrack = screenAudioTrack || null;
       let outgoingAudioTrack: MediaStreamTrack | null = micAudioTrack || null;
-      let audioMixContext: AudioContext | null = null;
 
       if (screenAudioTrack) {
         try {
           const AudioContextClass = window.AudioContext || (window as any).webkitAudioContext;
           if (AudioContextClass) {
-            audioMixContext = new AudioContextClass();
+            const audioMixContext = new AudioContextClass();
+            if (audioMixContext.state === 'suspended') {
+              await audioMixContext.resume();
+            }
+            activeAudioMixContext = audioMixContext;
             const dest = audioMixContext.createMediaStreamDestination();
 
             // Screen audio source
@@ -333,9 +363,6 @@ export const useCallStore = create<CallState>((set, get) => ({
 
       // Handle user stopping screen share via Chrome native floating bar ("Stop sharing")
       screenVideoTrack.onended = () => {
-        if (audioMixContext) {
-          try { audioMixContext.close(); } catch {}
-        }
         get().stopScreenShare();
       };
     } catch (err) {
@@ -348,58 +375,97 @@ export const useCallStore = create<CallState>((set, get) => ({
     const { localStream, peer, isScreenSharing, isVideoOff, facingMode } = get();
     if (!localStream || !isScreenSharing) return;
 
+    const currentScreenTrack = localStream.getVideoTracks()[0];
+    const currentAudioTrack = localStream.getAudioTracks()[0];
+    const restoredMicTrack = savedMicAudioTrack;
+
     try {
-      const currentScreenTrack = localStream.getVideoTracks()[0];
-
-      // Re-acquire camera stream
-      const cameraStream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: facingMode === 'environment' ? { exact: 'environment' } : 'user' },
-        audio: false,
-      });
-
-      const cameraVideoTrack = cameraStream.getVideoTracks()[0];
-      cameraVideoTrack.enabled = !isVideoOff;
-
-      // 1. Swap track back in WebRTC peer
-      if (peer && currentScreenTrack) {
-        if (typeof (peer as any).replaceTrack === 'function') {
+      // 1. Restore original microphone audio track in WebRTC peer before closing mixer
+      if (peer && restoredMicTrack) {
+        if (typeof (peer as any).replaceTrack === 'function' && currentAudioTrack && currentAudioTrack !== restoredMicTrack) {
           try {
-            (peer as any).replaceTrack(currentScreenTrack, cameraVideoTrack, localStream);
+            (peer as any).replaceTrack(currentAudioTrack, restoredMicTrack, localStream);
           } catch (e) {
-            console.warn('peer.replaceTrack warning on stopping screenshare:', e);
+            console.warn('peer.replaceTrack warning on restoring mic audio:', e);
           }
         }
         if ((peer as any)._pc) {
           try {
             const senders = (peer as any)._pc.getSenders();
-            const videoSender = senders.find((s: any) => s.track && s.track.kind === 'video');
-            if (videoSender) {
-              await videoSender.replaceTrack(cameraVideoTrack);
+            const audioSender = senders.find((s: any) => s.track && s.track.kind === 'audio');
+            if (audioSender && audioSender.track !== restoredMicTrack) {
+              await audioSender.replaceTrack(restoredMicTrack);
             }
           } catch (e) {
-            console.warn('videoSender.replaceTrack warning on stopping screenshare:', e);
+            console.warn('audioSender.replaceTrack warning on restoring mic audio:', e);
           }
         }
       }
 
-      // Stop screenshare tracks
+      // 2. Re-acquire camera stream
+      let cameraVideoTrack: MediaStreamTrack | null = null;
+      try {
+        const cameraStream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: facingMode === 'environment' ? { exact: 'environment' } : 'user' },
+          audio: false,
+        });
+        cameraVideoTrack = cameraStream.getVideoTracks()[0] || null;
+      } catch {
+        const cameraStream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode },
+          audio: false,
+        });
+        cameraVideoTrack = cameraStream.getVideoTracks()[0] || null;
+      }
+
+      if (cameraVideoTrack) {
+        cameraVideoTrack.enabled = !isVideoOff;
+
+        // 3. Swap video track back in WebRTC peer
+        if (peer && currentScreenTrack) {
+          if (typeof (peer as any).replaceTrack === 'function') {
+            try {
+              (peer as any).replaceTrack(currentScreenTrack, cameraVideoTrack, localStream);
+            } catch (e) {
+              console.warn('peer.replaceTrack warning on stopping screenshare:', e);
+            }
+          }
+          if ((peer as any)._pc) {
+            try {
+              const senders = (peer as any)._pc.getSenders();
+              const videoSender = senders.find((s: any) => s.track && s.track.kind === 'video');
+              if (videoSender) {
+                await videoSender.replaceTrack(cameraVideoTrack);
+              }
+            } catch (e) {
+              console.warn('videoSender.replaceTrack warning on stopping screenshare:', e);
+            }
+          }
+        }
+      }
+
+      // Stop screenshare video track
       if (currentScreenTrack) {
         currentScreenTrack.stop();
       }
 
-      // Remove any extra screen audio tracks
-      const micAudioTrack = localStream.getAudioTracks()[0];
+      // Close AudioContext and stop screen audio track
+      cleanupScreenAudioResources();
+      savedMicAudioTrack = null;
 
-      const updatedStream = new MediaStream(
-        micAudioTrack ? [micAudioTrack, cameraVideoTrack] : [cameraVideoTrack]
-      );
+      const finalMicTrack = restoredMicTrack || currentAudioTrack;
+      const updatedTracks: MediaStreamTrack[] = [];
+      if (finalMicTrack) updatedTracks.push(finalMicTrack);
+      if (cameraVideoTrack) updatedTracks.push(cameraVideoTrack);
 
       set({
-        localStream: updatedStream,
+        localStream: new MediaStream(updatedTracks),
         isScreenSharing: false,
       });
     } catch (err) {
       console.error('Failed to stop screen share and restore camera:', err);
+      cleanupScreenAudioResources();
+      savedMicAudioTrack = null;
       set({ isScreenSharing: false });
     }
   },
@@ -646,6 +712,14 @@ export const useCallStore = create<CallState>((set, get) => ({
 
     if (localStream) {
       localStream.getTracks().forEach((track) => track.stop());
+    }
+
+    cleanupScreenAudioResources();
+    if (savedMicAudioTrack) {
+      try {
+        savedMicAudioTrack.stop();
+      } catch {}
+      savedMicAudioTrack = null;
     }
 
     pendingSignals = [];
