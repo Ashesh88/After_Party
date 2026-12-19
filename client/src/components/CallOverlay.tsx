@@ -1,5 +1,5 @@
 'use client';
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useSocketStore } from '../lib/store/socketStore';
 import { useAuthStore } from '../lib/store/authStore';
 import { useCallStore } from '../lib/store/callStore';
@@ -7,7 +7,8 @@ import { motion, AnimatePresence } from 'framer-motion';
 import toast from 'react-hot-toast';
 import { 
   Phone, PhoneOff, Mic, MicOff, Video, VideoOff, 
-  Minimize2, Maximize2, User, SwitchCamera, MonitorUp, ScreenShare
+  Minimize2, Maximize2, User, SwitchCamera, MonitorUp,
+  SlidersHorizontal, Volume2, VolumeX, Minimize
 } from 'lucide-react';
 
 export default function CallOverlay() {
@@ -20,6 +21,10 @@ export default function CallOverlay() {
     isVideoOff,
     isMinimized,
     isScreenSharing,
+    hasScreenAudio,
+    micVolume,
+    screenAudioVolume,
+    remoteVolume,
     callDuration,
     partnerInfo,
     incomingCaller,
@@ -36,16 +41,67 @@ export default function CallOverlay() {
     switchCamera,
     startScreenShare,
     stopScreenShare,
+    setMicVolume,
+    setScreenAudioVolume,
+    setRemoteVolume,
     setIncomingCall,
     incrementDuration,
   } = useCallStore();
+
+  const [isTheaterMode, setIsTheaterMode] = useState(false);
+  const [showAudioMixer, setShowAudioMixer] = useState(false);
 
   const localVideoRef = useRef<HTMLVideoElement>(null);
   const remoteVideoRef = useRef<HTMLVideoElement>(null);
   const miniRemoteVideoRef = useRef<HTMLVideoElement>(null);
   const dragConstraintsRef = useRef<HTMLDivElement>(null);
   const expandedStageRef = useRef<HTMLDivElement>(null);
+  const callContainerRef = useRef<HTMLDivElement>(null);
   const isDraggingRef = useRef(false);
+
+  const toggleTheaterMode = async () => {
+    const next = !isTheaterMode;
+    setIsTheaterMode(next);
+    if (typeof document === 'undefined') return;
+    try {
+      if (next && callContainerRef.current?.requestFullscreen && !document.fullscreenElement) {
+        await callContainerRef.current.requestFullscreen();
+      } else if (!next && document.fullscreenElement) {
+        await document.exitFullscreen();
+      }
+    } catch {
+      // Graceful fallback: CSS full-viewport Theater Mode stays active
+    }
+  };
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const handleFullscreenChange = () => {
+      if (!document.fullscreenElement) {
+        setIsTheaterMode(false);
+      }
+    };
+    document.addEventListener('fullscreenchange', handleFullscreenChange);
+    return () => document.removeEventListener('fullscreenchange', handleFullscreenChange);
+  }, []);
+
+  useEffect(() => {
+    if (callStatus !== 'connected' || isMinimized) {
+      setShowAudioMixer(false);
+      if (callStatus !== 'connected') {
+        setIsTheaterMode(false);
+      }
+    }
+  }, [callStatus, isMinimized]);
+
+  useEffect(() => {
+    if (remoteVideoRef.current) {
+      remoteVideoRef.current.volume = remoteVolume;
+    }
+    if (miniRemoteVideoRef.current) {
+      miniRemoteVideoRef.current.volume = remoteVolume;
+    }
+  }, [remoteVolume, remoteStream, isMinimized, callStatus]);
 
   const handleSwitchCamera = async (e?: React.MouseEvent) => {
     if (e) {
@@ -362,17 +418,22 @@ export default function CallOverlay() {
       {/* 4. ACTIVE CONNECTED CALL: EXPANDED (Bada WhatsApp-Style Interface) */}
       <AnimatePresence>
         {callStatus === 'connected' && !isMinimized && (
-          <div className="fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-6 bg-black/90 backdrop-blur-2xl">
+          <div className={`fixed inset-0 z-[100] flex items-center justify-center bg-black/95 backdrop-blur-2xl ${isTheaterMode ? 'p-0' : 'p-3 sm:p-6'}`}>
             <motion.div
+              ref={callContainerRef}
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.95 }}
-              className="relative w-full max-w-4xl h-[88vh] max-h-[780px] rounded-[36px] glass-panel border border-white/10 shadow-[0_25px_70px_rgba(0,0,0,0.95)] overflow-hidden flex flex-col"
+              className={`relative w-full overflow-hidden flex flex-col bg-black ${
+                isTheaterMode
+                  ? 'h-screen max-w-none max-h-none rounded-none border-0'
+                  : 'max-w-4xl h-[88vh] max-h-[780px] rounded-[36px] glass-panel border border-white/10 shadow-[0_25px_70px_rgba(0,0,0,0.95)]'
+              }`}
             >
               {/* WhatsApp Call Header */}
-              <div className="shrink-0 p-4 sm:p-5 flex items-center justify-between bg-gradient-to-b from-black/85 via-black/50 to-transparent relative z-20">
-                <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 rounded-2xl bg-gradient-to-tr from-pink-500 to-purple-600 p-[2px]">
+              <div className="shrink-0 p-3.5 sm:p-5 flex items-center justify-between gap-2 bg-gradient-to-b from-black/85 via-black/50 to-transparent relative z-20">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-10 h-10 rounded-2xl bg-gradient-to-tr from-pink-500 to-purple-600 p-[2px] shrink-0">
                     <div className="w-full h-full rounded-[14px] bg-[#0c0c18] flex items-center justify-center overflow-hidden">
                       {partnerInfo?.avatar ? (
                         <img src={partnerInfo.avatar} alt="Partner" className="w-full h-full object-cover" />
@@ -381,31 +442,60 @@ export default function CallOverlay() {
                       )}
                     </div>
                   </div>
-                  <div>
-                    <h3 className="text-sm sm:text-base font-black text-white leading-tight">
-                      {partnerInfo?.displayName || 'Partner'}
-                    </h3>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <h3 className="text-sm sm:text-base font-black text-white leading-tight truncate">
+                        {partnerInfo?.displayName || 'Partner'}
+                      </h3>
+                      {isScreenSharing && (
+                        <span className="shrink-0 px-2 py-0.5 rounded-full bg-pink-500/20 border border-pink-400/40 text-[9px] font-bold uppercase tracking-wider text-pink-300">
+                          Sharing
+                        </span>
+                      )}
+                    </div>
                     <div className="flex items-center gap-2 mt-0.5">
                       <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
                       <span className="text-xs font-mono font-bold text-emerald-300">
                         {formatDuration(callDuration)}
                       </span>
-                      <span className="text-[10px] text-slate-400 uppercase font-semibold tracking-wider">
-                        • {callType === 'video' ? 'HD Video' : 'HD Voice'}
+                      <span className="hidden sm:inline text-[10px] text-slate-400 uppercase font-semibold tracking-wider">
+                        • {isTheaterMode ? 'Theater Mode' : callType === 'video' ? 'HD Video' : 'HD Voice'}
                       </span>
                     </div>
                   </div>
                 </div>
 
-                {/* Minimize Button */}
-                <button
-                  onClick={toggleMinimize}
-                  title="Minimize Call"
-                  className="px-3.5 py-2 rounded-2xl bg-white/[0.1] hover:bg-white/[0.2] border border-white/15 text-xs font-bold text-white flex items-center gap-1.5 transition-all cursor-pointer shadow-lg active:scale-95"
-                >
-                  <Minimize2 size={15} />
-                  <span>Minimize</span>
-                </button>
+                {/* Header Right Actions: Theater Mode + Minimize */}
+                <div className="flex items-center gap-2 shrink-0">
+                  {callType === 'video' && (
+                    <button
+                      onClick={toggleTheaterMode}
+                      title={isTheaterMode ? 'Exit Full-Screen Theater Mode' : 'Full-Screen Theater Mode'}
+                      className={`px-3 py-2 rounded-2xl border text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer shadow-lg active:scale-95 ${
+                        isTheaterMode
+                          ? 'bg-pink-500/25 border-pink-400/50 text-pink-200 hover:bg-pink-500/35'
+                          : 'bg-white/[0.1] hover:bg-white/[0.2] border-white/15 text-white'
+                      }`}
+                    >
+                      {isTheaterMode ? <Minimize size={15} /> : <Maximize2 size={15} />}
+                      <span className="hidden sm:inline">{isTheaterMode ? 'Exit Theater' : 'Theater'}</span>
+                    </button>
+                  )}
+
+                  <button
+                    onClick={() => {
+                      if (isTheaterMode) {
+                        toggleTheaterMode();
+                      }
+                      toggleMinimize();
+                    }}
+                    title="Minimize Call"
+                    className="px-3 sm:px-3.5 py-2 rounded-2xl bg-white/[0.1] hover:bg-white/[0.2] border border-white/15 text-xs font-bold text-white flex items-center gap-1.5 transition-all cursor-pointer shadow-lg active:scale-95"
+                  >
+                    <Minimize2 size={15} />
+                    <span className="hidden sm:inline">Minimize</span>
+                  </button>
+                </div>
               </div>
 
               {/* Main Stage Video Display */}
@@ -418,7 +508,9 @@ export default function CallOverlay() {
                   ref={remoteVideoRef}
                   autoPlay
                   playsInline
-                  className="w-full h-full object-cover pointer-events-none"
+                  className={`w-full h-full pointer-events-none transition-all ${
+                    isTheaterMode || isScreenSharing ? 'object-contain' : 'object-cover'
+                  }`}
                 />
 
                 {/* Fallback Avatar view if audio call or camera off */}
@@ -524,9 +616,112 @@ export default function CallOverlay() {
                   </motion.div>
                 )}
 
+                {/* Audio Mixer Popover (Incoming Volume + Outgoing Mic vs Movie/Tab Volume) */}
+                <AnimatePresence>
+                  {showAudioMixer && (
+                    <motion.div
+                      initial={{ opacity: 0, y: 12, scale: 0.96 }}
+                      animate={{ opacity: 1, y: 0, scale: 1 }}
+                      exit={{ opacity: 0, y: 10, scale: 0.96 }}
+                      onPointerDown={(e) => e.stopPropagation()}
+                      className="absolute bottom-24 sm:bottom-28 left-1/2 -translate-x-1/2 z-40 w-[90vw] max-w-xs p-4 rounded-3xl bg-[#0c0c1a]/95 backdrop-blur-2xl border border-white/15 shadow-[0_20px_50px_rgba(0,0,0,0.85)] space-y-4"
+                    >
+                      <div className="flex items-center justify-between">
+                        <div className="flex items-center gap-2">
+                          <SlidersHorizontal size={15} className="text-pink-400" />
+                          <span className="text-xs font-black text-white uppercase tracking-wider">Audio Mixer</span>
+                        </div>
+                        <button
+                          onClick={() => setShowAudioMixer(false)}
+                          className="text-[11px] font-bold text-slate-400 hover:text-white cursor-pointer"
+                        >
+                          Done
+                        </button>
+                      </div>
+
+                      {/* Incoming Partner / Movie Volume */}
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="flex items-center gap-1.5 font-semibold text-slate-200">
+                            {remoteVolume === 0 ? <VolumeX size={14} className="text-rose-400" /> : <Volume2 size={14} className="text-emerald-400" />}
+                            Partner / Incoming
+                          </span>
+                          <span className="font-mono text-[11px] text-slate-300">{Math.round(remoteVolume * 100)}%</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0}
+                          max={1}
+                          step={0.05}
+                          value={remoteVolume}
+                          onChange={(e) => setRemoteVolume(parseFloat(e.target.value))}
+                          className="w-full h-1.5 rounded-full bg-white/15 accent-emerald-400 cursor-pointer"
+                          aria-label="Partner incoming audio volume"
+                        />
+                      </div>
+
+                      {isScreenSharing && (
+                        <>
+                          <div className="h-px bg-white/10" />
+
+                          {/* Outgoing Tab / Movie Audio */}
+                          <div className="space-y-1.5">
+                            <div className="flex items-center justify-between text-xs">
+                              <span className="flex items-center gap-1.5 font-semibold text-slate-200">
+                                <MonitorUp size={14} className="text-purple-400" />
+                                Movie / Tab Audio
+                              </span>
+                              <span className="font-mono text-[11px] text-slate-300">
+                                {hasScreenAudio ? `${Math.round(screenAudioVolume * 100)}%` : 'Off'}
+                              </span>
+                            </div>
+                            <input
+                              type="range"
+                              min={0}
+                              max={1.5}
+                              step={0.05}
+                              disabled={!hasScreenAudio}
+                              value={screenAudioVolume}
+                              onChange={(e) => setScreenAudioVolume(parseFloat(e.target.value))}
+                              className="w-full h-1.5 rounded-full bg-white/15 accent-purple-400 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                              aria-label="Shared movie tab audio volume"
+                            />
+                            {!hasScreenAudio && (
+                              <p className="text-[10px] text-amber-300/90 leading-snug">
+                                Share karte waqt &quot;Also share tab audio&quot; checkbox tick karein.
+                              </p>
+                            )}
+                          </div>
+
+                          {/* Outgoing Microphone Volume */}
+                          <div className="space-y-1.5">
+                            <div className="flex items-center justify-between text-xs">
+                              <span className="flex items-center gap-1.5 font-semibold text-slate-200">
+                                {isMuted ? <MicOff size={14} className="text-rose-400" /> : <Mic size={14} className="text-pink-400" />}
+                                Your Mic (to Partner)
+                              </span>
+                              <span className="font-mono text-[11px] text-slate-300">{Math.round(micVolume * 100)}%</span>
+                            </div>
+                            <input
+                              type="range"
+                              min={0}
+                              max={1.5}
+                              step={0.05}
+                              value={micVolume}
+                              onChange={(e) => setMicVolume(parseFloat(e.target.value))}
+                              className="w-full h-1.5 rounded-full bg-white/15 accent-pink-400 cursor-pointer"
+                              aria-label="Your microphone mix volume"
+                            />
+                          </div>
+                        </>
+                      )}
+                    </motion.div>
+                  )}
+                </AnimatePresence>
+
                 {/* Floating WhatsApp-Style Bottom Control Dock - Always 100% visible & centered */}
                 <div 
-                  className="absolute bottom-5 sm:bottom-6 left-1/2 -translate-x-1/2 z-30 flex items-center justify-center gap-3 sm:gap-5 px-5 sm:px-6 py-3 rounded-full bg-[#090913]/90 backdrop-blur-2xl border border-white/15 shadow-[0_15px_45px_rgba(0,0,0,0.85)] pointer-events-auto"
+                  className="absolute bottom-5 sm:bottom-6 left-1/2 -translate-x-1/2 z-30 flex items-center justify-center gap-2.5 sm:gap-4 px-4 sm:px-6 py-2.5 sm:py-3 rounded-full bg-[#090913]/90 backdrop-blur-2xl border border-white/15 shadow-[0_15px_45px_rgba(0,0,0,0.85)] pointer-events-auto"
                   onPointerDown={(e) => e.stopPropagation()}
                 >
                   {/* 1. Mute / Unmute Button */}
@@ -602,7 +797,21 @@ export default function CallOverlay() {
                     </button>
                   )}
 
-                  {/* 5. Red End Call Button */}
+                  {/* 5. Audio Mixer Button (Mic vs Movie Volume) */}
+                  <button
+                    onClick={() => setShowAudioMixer((prev) => !prev)}
+                    className={`w-12 h-12 sm:w-14 sm:h-14 rounded-full flex items-center justify-center transition-all cursor-pointer shadow-lg active:scale-95 ${
+                      showAudioMixer
+                        ? 'bg-pink-500/25 text-pink-200 border-2 border-pink-400/60 shadow-pink-500/20'
+                        : 'bg-white/[0.12] hover:bg-white/[0.22] text-white border border-white/15'
+                    }`}
+                    title="Audio Mixer (Partner / Movie / Mic Volume)"
+                    aria-label="Toggle audio mixer"
+                  >
+                    <SlidersHorizontal size={20} />
+                  </button>
+
+                  {/* 6. Red End Call Button */}
                   <button
                     onClick={() => endCall(socket)}
                     className="w-14 h-14 sm:w-16 sm:h-16 rounded-full bg-rose-500 hover:bg-rose-600 text-white flex items-center justify-center shadow-xl shadow-rose-500/50 transition-transform hover:scale-105 active:scale-95 cursor-pointer"

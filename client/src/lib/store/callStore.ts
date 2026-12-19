@@ -27,6 +27,10 @@ interface CallState {
   facingMode: 'user' | 'environment';
   isSwitchingCamera: boolean;
   isScreenSharing: boolean;
+  hasScreenAudio: boolean;
+  micVolume: number;
+  screenAudioVolume: number;
+  remoteVolume: number;
 
   // Actions
   setPartnerInfo: (info: PartnerInfo | null) => void;
@@ -47,6 +51,9 @@ interface CallState {
   switchCamera: () => Promise<void>;
   startScreenShare: () => Promise<void>;
   stopScreenShare: () => Promise<void>;
+  setMicVolume: (volume: number) => void;
+  setScreenAudioVolume: (volume: number) => void;
+  setRemoteVolume: (volume: number) => void;
   setIncomingCall: (caller: { callerId: string; callerName: string; callerAvatar?: string; callType: CallType } | null) => void;
   incrementDuration: () => void;
 }
@@ -64,6 +71,8 @@ let pendingSignals: any[] = [];
 let savedMicAudioTrack: MediaStreamTrack | null = null;
 let activeScreenAudioTrack: MediaStreamTrack | null = null;
 let activeAudioMixContext: AudioContext | null = null;
+let activeMicGainNode: GainNode | null = null;
+let activeScreenGainNode: GainNode | null = null;
 
 function cleanupScreenAudioResources() {
   if (activeScreenAudioTrack) {
@@ -72,6 +81,8 @@ function cleanupScreenAudioResources() {
     } catch {}
     activeScreenAudioTrack = null;
   }
+  activeMicGainNode = null;
+  activeScreenGainNode = null;
   if (activeAudioMixContext) {
     try {
       activeAudioMixContext.close();
@@ -95,8 +106,33 @@ export const useCallStore = create<CallState>((set, get) => ({
   facingMode: 'user',
   isSwitchingCamera: false,
   isScreenSharing: false,
+  hasScreenAudio: false,
+  micVolume: 1,
+  screenAudioVolume: 1,
+  remoteVolume: 1,
 
   setPartnerInfo: (partnerInfo) => set({ partnerInfo }),
+
+  setMicVolume: (volume) => {
+    const clamped = Math.max(0, Math.min(1.5, volume));
+    if (activeMicGainNode && activeAudioMixContext) {
+      activeMicGainNode.gain.setTargetAtTime(clamped, activeAudioMixContext.currentTime, 0.02);
+    }
+    set({ micVolume: clamped });
+  },
+
+  setScreenAudioVolume: (volume) => {
+    const clamped = Math.max(0, Math.min(1.5, volume));
+    if (activeScreenGainNode && activeAudioMixContext) {
+      activeScreenGainNode.gain.setTargetAtTime(clamped, activeAudioMixContext.currentTime, 0.02);
+    }
+    set({ screenAudioVolume: clamped });
+  },
+
+  setRemoteVolume: (volume) => {
+    const clamped = Math.max(0, Math.min(1, volume));
+    set({ remoteVolume: clamped });
+  },
 
   setIncomingCall: (incomingCaller) => {
     if (incomingCaller) {
@@ -284,7 +320,7 @@ export const useCallStore = create<CallState>((set, get) => ({
         }
       }
 
-      // 2. Mix mic audio + screen tab audio so partner hears BOTH microphone & movie audio!
+      // 2. Mix mic audio + screen tab audio with separate GainNodes so user can balance levels!
       savedMicAudioTrack = micAudioTrack || null;
       activeScreenAudioTrack = screenAudioTrack || null;
       let outgoingAudioTrack: MediaStreamTrack | null = micAudioTrack || null;
@@ -300,14 +336,22 @@ export const useCallStore = create<CallState>((set, get) => ({
             activeAudioMixContext = audioMixContext;
             const dest = audioMixContext.createMediaStreamDestination();
 
-            // Screen audio source
+            // Screen audio source with dedicated gain slider control
             const screenSource = audioMixContext.createMediaStreamSource(new MediaStream([screenAudioTrack]));
-            screenSource.connect(dest);
+            const screenGain = audioMixContext.createGain();
+            screenGain.gain.value = get().screenAudioVolume;
+            screenSource.connect(screenGain);
+            screenGain.connect(dest);
+            activeScreenGainNode = screenGain;
 
-            // Mic audio source (if user has mic track)
+            // Mic audio source with dedicated gain slider control
             if (micAudioTrack) {
               const micSource = audioMixContext.createMediaStreamSource(new MediaStream([micAudioTrack]));
-              micSource.connect(dest);
+              const micGain = audioMixContext.createGain();
+              micGain.gain.value = get().micVolume;
+              micSource.connect(micGain);
+              micGain.connect(dest);
+              activeMicGainNode = micGain;
             }
 
             const mixedTrack = dest.stream.getAudioTracks()[0];
@@ -359,6 +403,7 @@ export const useCallStore = create<CallState>((set, get) => ({
       set({
         localStream: updatedStream,
         isScreenSharing: true,
+        hasScreenAudio: Boolean(screenAudioTrack),
       });
 
       // Handle user stopping screen share via Chrome native floating bar ("Stop sharing")
@@ -461,12 +506,13 @@ export const useCallStore = create<CallState>((set, get) => ({
       set({
         localStream: new MediaStream(updatedTracks),
         isScreenSharing: false,
+        hasScreenAudio: false,
       });
     } catch (err) {
       console.error('Failed to stop screen share and restore camera:', err);
       cleanupScreenAudioResources();
       savedMicAudioTrack = null;
-      set({ isScreenSharing: false });
+      set({ isScreenSharing: false, hasScreenAudio: false });
     }
   },
 
@@ -735,6 +781,9 @@ export const useCallStore = create<CallState>((set, get) => ({
       facingMode: 'user',
       isSwitchingCamera: false,
       isScreenSharing: false,
+      hasScreenAudio: false,
+      micVolume: 1,
+      screenAudioVolume: 1,
     });
   },
 }));
