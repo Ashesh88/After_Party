@@ -138,6 +138,37 @@ const roomSchema = new mongoose.Schema(
         },
       },
     ],
+    stickyNotes: [
+      {
+        text: {
+          type: String,
+          required: true,
+          trim: true,
+          maxlength: 200,
+        },
+        color: {
+          type: String,
+          enum: ['rose', 'amber', 'violet', 'emerald', 'sky'],
+          default: 'rose',
+        },
+        pinned: {
+          type: Boolean,
+          default: false,
+        },
+        authorId: {
+          type: mongoose.Schema.Types.ObjectId,
+          ref: 'User',
+        },
+        authorName: {
+          type: String,
+          default: 'Partner',
+        },
+        createdAt: {
+          type: Date,
+          default: Date.now,
+        },
+      },
+    ],
   },
   { timestamps: true, toJSON: { virtuals: true }, toObject: { virtuals: true } }
 );

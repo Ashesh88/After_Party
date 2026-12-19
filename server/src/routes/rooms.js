@@ -788,4 +788,149 @@ router.delete('/saved/:roomId', async (req, res, next) => {
   }
 });
 
+// POST /api/rooms/sticky-notes - Add a shared sticky note
+router.post('/sticky-notes', async (req, res, next) => {
+  try {
+    const { text, color } = req.body;
+    const trimmed = typeof text === 'string' ? text.trim() : '';
+    if (!trimmed) {
+      return res.status(400).json({ message: 'Note text is required' });
+    }
+    if (trimmed.length > 200) {
+      return res.status(400).json({ message: 'Note must be 200 characters or less' });
+    }
+
+    const user = await User.findById(req.user.userId);
+    if (!user || !user.roomId) {
+      return res.status(404).json({ message: 'Join or create a room first' });
+    }
+
+    const room = await Room.findById(user.roomId);
+    if (!room) {
+      return res.status(404).json({ message: 'Room not found' });
+    }
+
+    if (!room.stickyNotes) room.stickyNotes = [];
+    if (room.stickyNotes.length >= 12) {
+      return res.status(400).json({ message: 'Maximum 12 sticky notes allowed. Delete one first.' });
+    }
+
+    const allowedColors = ['rose', 'amber', 'violet', 'emerald', 'sky'];
+    const noteColor = allowedColors.includes(color) ? color : 'rose';
+
+    room.stickyNotes.unshift({
+      text: trimmed,
+      color: noteColor,
+      pinned: false,
+      authorId: user._id,
+      authorName: user.displayName || 'Partner',
+      createdAt: new Date(),
+    });
+
+    await room.save();
+
+    const io = req.app.get('io');
+    if (io) {
+      io.to(`room:${room._id}`).emit('room:sticky-update', {
+        stickyNotes: room.stickyNotes,
+        updatedBy: user.displayName || 'Partner',
+        action: 'added',
+      });
+    }
+
+    res.status(201).json({ stickyNotes: room.stickyNotes });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// PATCH /api/rooms/sticky-notes/:noteId - Edit or pin/unpin a sticky note
+router.patch('/sticky-notes/:noteId', async (req, res, next) => {
+  try {
+    const { noteId } = req.params;
+    const { text, color, pinned } = req.body;
+
+    const user = await User.findById(req.user.userId);
+    if (!user || !user.roomId) {
+      return res.status(404).json({ message: 'You are not in a room' });
+    }
+
+    const room = await Room.findById(user.roomId);
+    if (!room) {
+      return res.status(404).json({ message: 'Room not found' });
+    }
+
+    const note = room.stickyNotes?.id(noteId);
+    if (!note) {
+      return res.status(404).json({ message: 'Sticky note not found' });
+    }
+
+    if (typeof text === 'string') {
+      const trimmed = text.trim();
+      if (!trimmed) {
+        return res.status(400).json({ message: 'Note text cannot be empty' });
+      }
+      note.text = trimmed.slice(0, 200);
+    }
+
+    const allowedColors = ['rose', 'amber', 'violet', 'emerald', 'sky'];
+    if (typeof color === 'string' && allowedColors.includes(color)) {
+      note.color = color;
+    }
+
+    if (typeof pinned === 'boolean') {
+      note.pinned = pinned;
+    }
+
+    await room.save();
+
+    const io = req.app.get('io');
+    if (io) {
+      io.to(`room:${room._id}`).emit('room:sticky-update', {
+        stickyNotes: room.stickyNotes,
+        updatedBy: user.displayName || 'Partner',
+        action: 'updated',
+      });
+    }
+
+    res.json({ stickyNotes: room.stickyNotes });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// DELETE /api/rooms/sticky-notes/:noteId - Delete a sticky note
+router.delete('/sticky-notes/:noteId', async (req, res, next) => {
+  try {
+    const { noteId } = req.params;
+    const user = await User.findById(req.user.userId);
+    if (!user || !user.roomId) {
+      return res.status(404).json({ message: 'You are not in a room' });
+    }
+
+    const room = await Room.findById(user.roomId);
+    if (!room) {
+      return res.status(404).json({ message: 'Room not found' });
+    }
+
+    room.stickyNotes = (room.stickyNotes || []).filter(
+      (n) => n._id.toString() !== noteId.toString()
+    );
+    await room.save();
+
+    const io = req.app.get('io');
+    if (io) {
+      io.to(`room:${room._id}`).emit('room:sticky-update', {
+        stickyNotes: room.stickyNotes,
+        updatedBy: user.displayName || 'Partner',
+        action: 'deleted',
+      });
+    }
+
+    res.json({ stickyNotes: room.stickyNotes });
+  } catch (error) {
+    next(error);
+  }
+});
+
 module.exports = router;

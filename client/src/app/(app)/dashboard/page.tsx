@@ -19,6 +19,7 @@ import { useMoodStore, MOOD_CONFIG, formatRelativeTime } from '../../../lib/stor
 import FriendsModal from '../../../components/FriendsModal';
 import SavedSpacesModal from '../../../components/SavedSpacesModal';
 import EditProfileModal from '../../../components/EditProfileModal';
+import StickyNotesWidget, { StickyNoteItem } from '../../../components/StickyNotesWidget';
 
 const CUTE_AVATARS = [
   { id: 'cat', emoji: '🐱', url: 'https://api.dicebear.com/7.x/bottts/svg?seed=Angel&backgroundColor=ffb6c1', name: 'Pink Bot' },
@@ -151,14 +152,22 @@ export default function DashboardPage() {
       }
     };
 
+    const handleStickyUpdate = (data: any) => {
+      if (Array.isArray(data?.stickyNotes)) {
+        setRoom((prev: any) => prev ? { ...prev, stickyNotes: data.stickyNotes } : prev);
+      }
+    };
+
     socket.on('room:member-joined', handleMemberJoined);
     socket.on('room:member-left', handleMemberLeft);
     socket.on('room:event-update', handleEventUpdate);
+    socket.on('room:sticky-update', handleStickyUpdate);
 
     return () => {
       socket.off('room:member-joined', handleMemberJoined);
       socket.off('room:member-left', handleMemberLeft);
       socket.off('room:event-update', handleEventUpdate);
+      socket.off('room:sticky-update', handleStickyUpdate);
     };
   }, [socket]);
 
@@ -630,6 +639,15 @@ export default function DashboardPage() {
           </div>
         )}
       </div>
+
+      {/* Shared Sticky Notes Board */}
+      <StickyNotesWidget
+        roomId={room?._id || null}
+        notes={(room?.stickyNotes as StickyNoteItem[]) || []}
+        onNotesChange={(nextNotes) =>
+          setRoom((prev: any) => (prev ? { ...prev, stickyNotes: nextNotes } : prev))
+        }
+      />
 
       {/* Widgets Grid - 4 Interactive Cards with Tactile Action Buttons */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5 sm:gap-4 md:gap-5">
